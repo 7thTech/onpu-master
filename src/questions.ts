@@ -18,19 +18,41 @@ export type Options = {
   difficulty: Difficulty; count: number; categories: Category[]; clef: Clef | 'both'; range: 'level' | 'full' | 'low' | 'high';
   ledger: boolean; accidentals: boolean; octave: boolean; choiceCount: 3 | 4; direction: boolean;
   reverse: boolean; ordered: boolean; keyLabels: boolean; middleC: boolean; reference: boolean; earSize: 3 | 5 | 7;
-  timed: boolean; audioInTest: boolean;
+  timed: boolean; audioInTest: boolean; symbolQuestions?: boolean;
 }
 export const optionDefaults = (difficulty: Difficulty, count: number, child: boolean): Options => ({
   difficulty, count, categories: [...categories], clef: 'both', range: 'level', ledger: true, accidentals: false,
   octave: false, choiceCount: child ? 3 : 4, direction: false, reverse: false, ordered: false, keyLabels: true, middleC: true,
   reference: true, earSize: 3, timed: false, audioInTest: true,
 })
-export const categoryForMode = (mode: Mode): Category[] => {
+export const categoryForMode = (mode: Mode, symbolQuestions = true): Category[] => {
+  if (!symbolQuestions && (mode === 'test' || mode === 'review')) return ['treble','bass','note','rest']
   if (mode === 'reading' || mode === 'keyboard' || mode === 'ear' || mode === 'higher') return ['treble','bass']
   if (mode === 'steps') return ['basic']
   if (mode === 'length') return ['note','rest']
-  if (mode === 'names' || mode === 'meanings') return categories.filter(c => c !== 'treble' && c !== 'bass')
+  if (mode === 'names' || mode === 'meanings') return symbolQuestions ? categories.filter(c => c !== 'treble' && c !== 'bass') : []
   return categories
+}
+export function questionPrompt(mode: Mode, options: Options, child: boolean, language: Preferences['language']) {
+  const noteNames = language === 'en' ? 'C・D・E' : 'ド・レ・ミ'
+  switch (mode) {
+    case 'reading':
+      if (options.octave) return child ? 'おんめいと オクターブを えらぼう' : '音名とオクターブを選ぼう'
+      return child ? `おとの なまえ（${noteNames}）を えらぼう` : `音名（${noteNames}）を選ぼう`
+    case 'ear': return child ? 'きこえた おとの なまえを えらぼう' : '聞こえた音の名前を選ぼう'
+    case 'keyboard': return child ? 'おんぷと おなじ おとの けんばんを おそう' : '楽譜と同じ音の鍵盤を押そう'
+    case 'higher': return child ? '2つめの おとは たかい？ ひくい？' : '2つ目の音は高い？ 低い？'
+    case 'names': return child ? 'この きごうの なまえを えらぼう' : 'この記号の名前を選ぼう'
+    case 'meanings': return child ? 'この きごうの いみを えらぼう' : 'この記号の意味を選ぼう'
+    case 'length': return child ? 'ながさは なんはく？' : '長さは何拍？'
+    case 'steps': return options.direction
+      ? (child ? 'おとは うえへ？ したへ？' : '音の動く向きを選ぼう')
+      : (child ? 'おなじ おと？ ステップ？ スキップ？' : '同じ音、ステップ、スキップのどれ？')
+    case 'flash': return options.reverse
+      ? (child ? 'なまえに あう きごうを えらぼう' : '名前に合う記号を選ぼう')
+      : (child ? 'カードを めくって なまえを みよう' : 'カードをめくって名前を確認しよう')
+    default: return child ? 'こたえを えらぼう' : '答えを選ぼう'
+  }
 }
 type Random = () => number
 export function seededRandom(seed: number): Random {
@@ -50,7 +72,7 @@ export function shuffle<T>(list: T[], rng: Random) {
 const choose = <T,>(list: T[], rng: Random) => list[Math.floor(rng() * list.length)]
 export function eligible(mode: Mode, options: Options) {
   return cards.filter(card => {
-    if (!options.categories.includes(card.category) || !categoryForMode(mode).includes(card.category)) return false
+    if (!options.categories.includes(card.category) || !categoryForMode(mode,options.symbolQuestions).includes(card.category)) return false
     if (!withinLevel(card.difficulty, options.difficulty) && !(options.range !== 'level' && card.pitch && ['reading','keyboard','ear','test','higher'].includes(mode))) return false
     if (!card.pitch || ['flash','review'].includes(mode)) return true
     if (mode === 'test') return options.ledger || !card.tags.includes('ledger-line')
@@ -60,8 +82,9 @@ export function eligible(mode: Mode, options: Options) {
     return options.ledger || !card.tags.includes('ledger-line')
   })
 }
-const reviewable = (card: MusicCard, rows: CardProgress[]) => {
+const reviewable = (card: MusicCard, rows: CardProgress[], symbolQuestions = true) => {
   if (card.pitch) return 'reading'
+  if (!symbolQuestions) return 'length'
   const last = [...rows].sort((a,b) => (b.lastReviewedAt ?? '').localeCompare(a.lastReviewedAt ?? '')).find(row => row.lastResult === 'incorrect' && ['names','meanings','length'].includes(row.skillId))
   return last?.skillId ?? (card.duration ? 'length' : 'meanings')
 }
@@ -87,7 +110,7 @@ function decoratedPitch(p: Pitch, options: Options, rng: Random): Pitch {
 export function makeQuestion(mode: Mode, card: MusicCard, options: Options, child: boolean, language: Preferences['language'],
   pool: MusicCard[], id: string, rng: Random): Question {
   const q: Question = {
-    id, mode, category: card.category, sourceCardIds: [card.id], card, prompt: '',
+    id, mode, category: card.category, sourceCardIds: [card.id], card, prompt: questionPrompt(mode,options,child,language),
     notation: signatureQuestion(card), correctAnswer: card.id, correctLabel: titleOf(card, child),
     explanation: meaningOf(card,child), example: card.audioExample,
   }
@@ -116,7 +139,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
     q.pitches = [p]
     q.notation = mode === 'ear' ? undefined : oneNote(p,clef)
     q.example = phrase([p])
-    q.prompt = mode === 'keyboard' ? 'おなじ おとの けんばんを おそう' : mode === 'ear' ? 'きこえた おとの なまえは？' : options.octave ? 'たかさまで おなじ おとは？' : 'この おんぷの なまえは？'
     q.explanation = (child ? 'こたえは ' : '答えは') + labelsFor(p,language) + '。' + (mode === 'ear' ? '' : pitchDescription(p,clef,child))
     if (mode === 'keyboard') {
       const span = {beginner:12,intermediate:24,advanced:48}[options.difficulty]
@@ -156,7 +178,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
       ?? choose(permitted.filter(value => sign !== 0 && Math.abs(value-first) >= span),rng) ?? first
     const answers = [{value:1,label:'つぎの おとのほうが たかい'},{value:-1,label:'つぎの おとのほうが ひくい'},{value:0,label:'おなじ おと'}]
     setChoices(answers.find(answer => answer.value === Math.sign(second-first))!,answers,3)
-    q.prompt = '2つの おとを くらべよう'
     q.notation = undefined
     q.sourceCardIds = []
     q.category = card.category
@@ -174,7 +195,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
       [{value:-1,label:'したへ'},{value:1,label:'うえへ'}] :
       [{value:0,label:'おなじ おと'},{value:1,label:'ステップ（となり）'},{value:2,label:'スキップ（とんだ）'}]
     setChoices(answers.find(answer => answer.value === (options.direction ? Math.sign(offset) : kind))!,answers,answers.length)
-    q.prompt = options.direction ? 'おとは どちらへ すすんだ？' : 'おとは どう すすんだ？'
     q.notation = {kind:'score',clef:'treble',bars:[{notes:pair.map(p => ({pitches:[p],duration:'q'}))}]}
     q.sourceCardIds = [basic]
     q.category = 'basic'
@@ -184,7 +204,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
     return q
   }
   if (mode === 'length' && card.duration) {
-    q.prompt = 'なんはくぶんの ながさかな？'
     const choice = (value: number) => ({value,label:`${value/480} はく`})
     const candidates = [...new Set(pool.flatMap(item => item.duration ? [ticks[item.duration]] : []))]
     setChoices(choice(ticks[card.duration]),shuffle(candidates,rng).map(choice),options.choiceCount)
@@ -194,7 +213,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
   const other = shuffle(pool.filter(item => item.category !== card.category && !item.pitch),rng)
   if (mode === 'flash') {
     q.notation = card.notation
-    q.prompt = options.reverse ? 'おなじ きごうを えらぼう' : 'カードを タップして めくろう'
     if (options.reverse) {
       q.notation = undefined
       setChoices({value:card.id,label:titleOf(card, child),notation:signatureQuestion(card)}, [...same,...other].map(
@@ -202,7 +220,6 @@ export function makeQuestion(mode: Mode, card: MusicCard, options: Options, chil
     }
     return q
   }
-  q.prompt = mode === 'names' ? 'この きごうの なまえは？' : 'この きごうの いみは？'
   const label = (item: MusicCard) => mode === 'names' ? titleOf(item,child) : meaningOf(item,child)
   setChoices({value:card.id,label:label(card)},[...same,...other].filter(item =>
     shapeKey(signatureQuestion(item)) !== shapeKey(q.notation!)).map(item => ({value:item.id,label:label(item)})),options.choiceCount)
@@ -239,7 +256,7 @@ export function createQuestions(mode: Mode, options: Options, child: boolean, la
       card = choose(unseen.length ? unseen : subset,rng)
     }
     previous = card.id
-    const actual = mode === 'review' ? reviewable(card,sortedHistory.get(card.id) ?? []) :
+    const actual = mode === 'review' ? reviewable(card,sortedHistory.get(card.id) ?? [],options.symbolQuestions) :
       mode === 'test' ? (card.pitch ? (options.audioInTest && rng() < .3 ? 'ear' : 'reading') : card.duration ? 'length' : choose<Mode>(['names','meanings'],rng)) : mode
     const candidates = actual === 'names' || actual === 'meanings'
       ? [...pool,...cards.filter(item => !item.pitch && withinLevel(item.difficulty,options.difficulty) && !pool.includes(item))]

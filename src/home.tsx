@@ -1,6 +1,7 @@
 import { BookOpen, ChevronRight, CirclePlay, Flame, Music, Music2, Sparkles, Star, Target } from 'lucide-react'
 import { groups, modeTitle, type Stats } from './catalog'
 import type { Mode, Profile } from './database'
+import { isModeEnabled, type Preferences } from './state'
 import { groupIcons, PageHeading, ProgressBar } from './ui'
 
 function Illustration() {
@@ -16,9 +17,9 @@ function Illustration() {
     </div>
   </div>
 }
-export function GroupCards({child}: {child:boolean}) {
+function GroupCards({child,prefs}: {child:boolean;prefs:Preferences}) {
   return <div className="category-grid">
-    {groups.map(group => {
+    {groups.filter(group=>group.modes.some(mode=>isModeEnabled(mode,prefs))).map(group => {
       const Icon = groupIcons[group.id as keyof typeof groupIcons]
       return <a className={'category-card '+group.tone} href={'#/learn/'+group.id} key={group.id}>
         <span className="category-icon"><Icon size={30} strokeWidth={2}/></span>
@@ -28,7 +29,7 @@ export function GroupCards({child}: {child:boolean}) {
     })}
   </div>
 }
-export function Home({profile,stats,previous,canResume}: {profile:Profile;stats:Stats;previous?:Mode;canResume:boolean}) {
+export function Home({profile,prefs,stats,previous,canResume}: {profile:Profile;prefs:Preferences;stats:Stats;previous?:Mode;canResume:boolean}) {
   return <>
     <section className="hero">
       <div className="hero-copy">
@@ -51,17 +52,18 @@ export function Home({profile,stats,previous,canResume}: {profile:Profile;stats:
     </div>
     <section className="home-categories" aria-labelledby="group-heading">
       <div className="section-heading"><h2 id="group-heading">なにを まなぶ？</h2><a className="text-link" href="#/library"><BookOpen size={18}/> カードずかん</a></div>
-      <GroupCards child={profile.child}/>
+      <GroupCards child={profile.child} prefs={prefs}/>
     </section>
     <a className="review-link" href="#/setup/review"><span className="category-icon"><Sparkles size={25}/></span><span><strong>{modeTitle('review',profile.child)}</strong><small>{stats.weak.length ? `${stats.weak.length}まいの カードを ふくしゅう` : 'もういちど といて、できることを ふやそう。'}</small></span><ChevronRight size={20}/></a>
   </>
 }
-export function Learn({id,profile}: {id?:string;profile:Profile}) {
+export function Learn({id,profile,prefs}: {id?:string;profile:Profile;prefs:Preferences}) {
   const group = groups.find(item=>item.id===id)
-  return group ? <>
+  const available = group?.modes.filter(mode=>isModeEnabled(mode,prefs))
+  return group && available?.length ? <>
     <PageHeading title={profile.child?group.child:group.adult} back="#/learn" desc={profile.child?group.simple:group.detail}/>
-    <div className="mode-list">{group.modes.map(mode=><a key={mode} className={'category-card '+group.tone} href={'#/setup/'+mode}>
+    <div className="mode-list">{available.map(mode=><a key={mode} className={'category-card '+group.tone} href={'#/setup/'+mode}>
       <span className="category-icon"><Music2 size={29}/></span><span className="category-text"><strong>{modeTitle(mode,profile.child)}</strong></span><ChevronRight size={20}/>
     </a>)}</div>
-  </> : <><PageHeading title="れんしゅうを えらぼう" back="#/" /><GroupCards child={profile.child}/></>
+  </> : <><PageHeading title="れんしゅうを えらぼう" back="#/" /><GroupCards child={profile.child} prefs={prefs}/></>
 }

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { Check, ChevronLeft, CircleHelp, Clock3, Headphones, Play, RotateCcw, Sparkles, Star, X } from 'lucide-react'
 import { play, speak, stopAudio } from './audio'
 import { titleOf, meaningOf } from './cards'
@@ -7,7 +7,8 @@ import { db, localDate, type CardProgress, type Mode, type Session } from './dat
 import { Piano } from './keyboard'
 import { categories, categoryLabels, englishPitch, jpPitch, levelLabels, levels, midi, ticks, type MusicCard } from './music'
 import { MusicNotation } from './notation'
-import { categoryForMode, createQuestions, eligible, optionDefaults, type AnswerValue, type Options, type Question } from './questions'
+import { categoryForMode, createQuestions, eligible, optionDefaults, questionPrompt, type AnswerValue, type Options, type Question } from './questions'
+import { isModeEnabled, type Preferences } from './state'
 import { Empty, Field, PageHeading, ProgressBar, SoundButton, SpeechButton, Toggle, modeIcons, type PageProps } from './ui'
 
 export type Attempt = { question:Question; value:AnswerValue; correct:boolean|null }
@@ -23,12 +24,12 @@ export function newRun(mode: Mode, options: Options, questions: Question[]): Run
 export function Setup({mode,profile,prefs,progress,onStart}: PageProps & {mode:Mode;progress:CardProgress[];onStart:(run:Run)=>void}) {
   const [options,set] = useState<Options>(() => {
     const base = optionDefaults(profile.difficulty,prefs.count,profile.child)
-    return {...base,categories:categoryForMode(mode),count:mode==='test' && ![10,20,30].includes(base.count) ? 10 : base.count}
+    return {...base,symbolQuestions:prefs.symbolQuestions,categories:categoryForMode(mode,prefs.symbolQuestions),count:mode==='test' && ![10,20,30].includes(base.count) ? 10 : base.count}
   })
   const [error,setError] = useState('')
   const [showCategories,toggleCategories] = useState(false)
   const update = (change: Partial<Options>) => {set(current=>({...current,...change}));setError('')}
-  const listed = categoryForMode(mode)
+  const listed = categoryForMode(mode,prefs.symbolQuestions)
   const pitchMode = mode==='reading' || mode==='keyboard' || mode==='ear' || mode==='higher'
   const start = (e: FormEvent) => {
     e.preventDefault()
@@ -86,10 +87,10 @@ export function Setup({mode,profile,prefs,progress,onStart}: PageProps & {mode:M
   </>
 }
 
-export function CardDetails({card,profile,prefs,notice}: PageProps & {card:MusicCard}) {
+export function CardDetails({card,profile,prefs,notice,showTitle=true}: PageProps & {card:MusicCard;showTitle?:boolean}) {
   const child = profile.child
   return <div className="card-details">
-    <strong>{titleOf(card,child)} {card.pitch && prefs.language!=='jp' && <small>{card.englishName}</small>}</strong>
+    {showTitle && <strong>{titleOf(card,child)} {card.pitch && prefs.language!=='jp' && <small>{card.englishName}</small>}</strong>}
     {!child && <span className="muted">よみかた {card.nameKana}</span>}
     <p>{meaningOf(card,child)}</p>
     {card.description && <p className="muted">{card.description}</p>}
@@ -113,6 +114,12 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
   run:Run;progress:CardProgress[];onChange:(run:Run)=>void;onFinish:(run:Run)=>Promise<void>
 }) {
   const q = run.questions[run.index]
+  const prompt = questionPrompt(q.mode,run.options,profile.child,prefs.language)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+    if (run.index > 0) heading.current?.focus({ preventScroll: true })
+  },[run.index])
   const attempt = run.attempts[run.index]
   const [revealed,reveal] = useState(Boolean(attempt))
   const [hint,setHint] = useState(false)
@@ -135,8 +142,8 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
     return ()=>clearInterval(timer)
   },[run.deadline])
   useEffect(() => {
-    if (prefs.autoSpeak && prefs.speech && profile.child) speak(q.prompt)
-  },[q.prompt,prefs.autoSpeak,prefs.speech,profile.child])
+    if (prefs.autoSpeak && prefs.speech && profile.child) speak(prompt)
+  },[prompt,prefs.autoSpeak,prefs.speech,profile.child])
   const complete = async (value:Run) => {
     try {await onFinish(value)}
     catch {notice('きろくを ほぞんできませんでした。もういちど おしてね。')}
@@ -196,6 +203,8 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
       }
     } else void playNote(value)
   }
+  const lastQuestion = !unlimited && run.index+1 === run.questions.length
+  const symbolQuestion = q.mode==='names'||q.mode==='meanings'
   const correctness = attempt?.correct
   const noteTarget = q.pitches?.length===1 ? midi(q.pitches[0]) : undefined
   return <div className="practice">
@@ -207,7 +216,7 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
     {!unlimited && <ProgressBar value={run.attempts.length} max={run.questions.length} label="もんだいの すすみぐあい"/>}
     <div className="panel question-panel">
       {run.deadline && <p className="time-label"><Clock3 size={17}/> あと {Math.max(0,Math.ceil((run.deadline-now)/1000))} びょう</p>}
-      <div className="question-title"><h1>{q.prompt}</h1><SpeechButton text={q.prompt} label="もんだいを よみあげる" prefs={prefs} compact/></div>
+      <div className="question-title"><h1 ref={heading} tabIndex={-1}>{prompt}</h1><SpeechButton text={prompt} label="もんだいを よみあげる" prefs={prefs} compact/></div>
       {reachedTime ? <Empty><p>じかんに なりました。</p><button className="button primary" onClick={()=>void complete(run)}>けっかを みる</button></Empty> : <>
         {flash ? <>
           {flashReverse && q.card && <p className="reverse-title">{titleOf(q.card,profile.child)} {q.card.pitch && q.card.englishName}</p>}
@@ -216,12 +225,16 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
           {!flashReverse && q.notation && <button type="button" className="flash-face" aria-expanded={revealed} onClick={()=>reveal(!revealed)}>
             <MusicNotation notation={q.notation} expanded/><span>{revealed?'カードを とじる':'タップして めくる'}</span></button>}
           {revealed && q.card && <>
+            {flashReverse
+              ? <div className="notation-area"><MusicNotation notation={q.card.notation}/></div>
+              : <p className="flash-answer"><strong>{titleOf(q.card,profile.child)}</strong> {q.card.pitch && prefs.language!=='jp' && <small>{q.card.englishName}</small>}</p>}
+            <div className="question-actions">
+              {attempt ? <button className="button primary" onClick={()=>void complete(run)}>けっかを みる</button>
+                : <div className="ratings">{['まだ おぼえていない','もうすこし','おぼえた'].map((label,index)=>
+                  <button type="button" className="button ghost" key={label} disabled={busy} onClick={()=>void answer(index+1,index+1)}>{label}</button>)}</div>}
+            </div>
             {hint && <p className="form-error">こたえを みて おぼえよう。</p>}
-            {flashReverse && <MusicNotation notation={q.card.notation}/>}
-            <CardDetails card={q.card} profile={profile} prefs={prefs} notice={notice}/>
-            {attempt && <button className="button primary" onClick={()=>void complete(run)}>けっかを みる</button>}
-            {!attempt && <div className="ratings">{['まだ おぼえていない','もうすこし','おぼえた'].map((label,index)=>
-              <button type="button" className="button ghost" key={label} disabled={busy} onClick={()=>void answer(index+1,index+1)}>{label}</button>)}</div>}
+            <CardDetails card={q.card} profile={profile} prefs={prefs} notice={notice} showTitle={false}/>
           </>}
         </> : <>
           {q.notation && <div className="notation-area"><MusicNotation notation={q.notation} expanded/></div>}
@@ -229,22 +242,27 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
             <SoundButton audio={q.audio} prefs={prefs} notice={notice} label={heard?'もういちど きく':'おとを きく'} className="button primary" onPlay={()=>setHeard(true)}/></div>}
           {q.keyboard && <Piano {...q.keyboard} labels={run.options.keyLabels} middle={run.options.middleC} language={prefs.language}
             target={attempt&&!test ? Number(q.correctAnswer) : undefined} pressed={pressed} onKey={playAnswer} locked={busy}/>}
-          {q.choices && <div className={'answers '+(q.choices.length===7&&!q.audio?'note-answers':'')}>
+          {q.choices && <div className={'answers '+((q.mode==='reading'||q.mode==='ear')&&q.choices.length>=5?'note-answers':symbolQuestion?'spoken-answers':'')}>
             {q.choices.map(choice=><div key={choice.value} className="answer-row">
               <button type="button" className={'choice'+(!test&&attempt&&choice.value===q.correctAnswer?' right':'')+(!test&&attempt&&choice.value===attempt.value&&!correctness?' wrong':'')}
                 disabled={Boolean(attempt)||busy||(Boolean(q.audio)&&!heard)} onClick={()=>void answer(choice.value)}>
                 <span>{choice.label}</span>{!test&&attempt&&choice.value===q.correctAnswer&&<Check size={19}/>}
                 {!test&&attempt&&choice.value===attempt.value&&!correctness&&<X size={19}/>}
               </button>
-              {['names','meanings'].includes(q.mode) && <SpeechButton text={choice.label} prefs={prefs} compact label={choice.label+' を よみあげる'}/>}
+              {symbolQuestion && <SpeechButton text={choice.label} prefs={prefs} compact label={choice.label+' を よみあげる'}/>}
             </div>)}
+          </div>}
+          {attempt && !test && <div className="question-actions">
+            <button className="button primary" type="button" onClick={()=>lastQuestion?void complete(run):next(run)}>
+              {lastQuestion?'けっかを みる':'つぎの もんだい'}
+            </button>
           </div>}
           {!attempt && !test && <div className="inline-actions"><button type="button" className="button ghost" aria-expanded={hint} onClick={()=>setHint(!hint)}><CircleHelp size={19}/> ヒント</button></div>}
           {hint && !attempt && <p className="hint">{q.card?.pitch && q.notation ? (q.card.category==='treble'?'トおんきごうの 2ほんめの せんは ソ。':'ヘおんきごうの 4ほんめの せんは ファ。') : q.audio ? 'もういちど きいて、おとの ちがいを くらべよう。' : q.card ? categoryLabels[q.card.category]+' の もんだいだよ。' : 'よく みて くらべよう。'}</p>}
           {attempt && !test && <section className={'feedback '+(correctness?'good':'try')} aria-live="polite">
             <h2>{correctness?<><Star className="celebrate" size={24}/> せいかい！</>:<><CircleHelp size={24}/> もういちど おぼえよう</>}</h2>
             <p>{q.explanation}</p>
-            {q.mode==='names'||q.mode==='meanings' ? <p><strong>{q.card && titleOf(q.card,profile.child)}</strong></p> : null}
+            {symbolQuestion ? <p><strong>{q.card && titleOf(q.card,profile.child)}</strong></p> : null}
             {noteTarget!==undefined && !q.keyboard && !correctness && <AnswerPiano target={noteTarget} playNote={value=>void playNote(value)} prefs={prefs}/>}
             {q.mode==='steps' && q.pitches?.length===2 && <div className="step-motion" aria-label={q.explanation}>
               <span>{jpPitch(q.pitches[0])}</span><span className="motion-line" style={{'--lift':midi(q.pitches[1])>midi(q.pitches[0])?'-12px':midi(q.pitches[1])<midi(q.pitches[0])?'12px':'0px'} as CSSProperties}>⟶</span><span>{englishPitch(q.pitches[1])}</span>
@@ -258,10 +276,6 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
             </div>
           </section>}
         </>}
-        {attempt && !test && !flash && <button className="button primary wide" onClick={()=>
-          run.index+1>=run.questions.length&&!unlimited?void complete(run):next(run)}>
-          {run.index+1>=run.questions.length&&!unlimited?'けっかを みる':'つぎの もんだい'}
-        </button>}
         {attempt && test && !reachedTime && <button className="button primary wide" onClick={()=>void complete(run)}>けっかを みる</button>}
         {unlimited && run.attempts.length>0 && <button className="button ghost wide" type="button" onClick={()=>void complete(run)}>ここまでの けっかを みる</button>}
       </>}
@@ -269,11 +283,12 @@ export function Practice({run,profile,prefs,notice,progress,onChange,onFinish}: 
   </div>
 }
 
-export function Results({run,profile,dailyBonus,onRetry}: {run:Run;profile:PageProps['profile'];dailyBonus:boolean;onRetry:(wrongOnly:boolean)=>void}) {
+export function Results({run,profile,prefs,dailyBonus,onRetry}: {run:Run;profile:PageProps['profile'];prefs:Preferences;dailyBonus:boolean;onRetry:(wrongOnly:boolean)=>void}) {
   useEffect(()=>stopAudio,[])
   const right = run.attempts.filter(answer=>answer.correct===true).length
   const wrong = run.attempts.filter(answer=>answer.correct===false)
   const total = run.mode==='test'?run.options.count:run.attempts.length
+  const canRetry = isModeEnabled(run.mode,prefs)
   const judged = run.mode!=='flash'
   const percent = Math.round(right/Math.max(total,1)*100)
   const group = new Map<string,{right:number; total:number}>()
@@ -296,8 +311,8 @@ export function Results({run,profile,dailyBonus,onRetry}: {run:Run;profile:PageP
       {wrong.length>0&&<div className="result-wrong"><h3>まちがえた もんだい</h3><ul className="plain-list">{wrong.map((item,i)=>
         <li key={i}><span>{item.question.card?titleOf(item.question.card,profile.child):item.question.prompt}<small className="wrong-response">こたえた おと・きごう {item.question.choices?.find(choice=>choice.value===item.value)?.label??item.value}</small></span><strong>{item.question.correctLabel}</strong></li>)}</ul></div>}
       <div className="inline-actions result-actions">
-        <button className="button primary" onClick={()=>onRetry(false)}><RotateCcw size={19}/> もういちど</button>
-        {wrong.length>0&&<button className="button ghost" onClick={()=>onRetry(true)}>まちがいを ふくしゅう</button>}
+        {canRetry&&<button className="button primary" onClick={()=>onRetry(false)}><RotateCcw size={19}/> もういちど</button>}
+        {canRetry&&wrong.some(item=>isModeEnabled(item.question.mode,prefs))&&<button className="button ghost" onClick={()=>onRetry(true)}>まちがいを ふくしゅう</button>}
         <a className="button ghost" href="#/">ホーム</a>
       </div>
     </div>

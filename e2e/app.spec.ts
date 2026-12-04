@@ -146,3 +146,88 @@ test('初回キャッシュ後はオフラインで起動し、譜面を表示�
   await expect(page.locator('.notation-area .score svg')).toBeVisible()
   await expect(page.getByText('まんなかの ど',{exact:true})).toBeVisible()
 })
+
+test('小さいスマホで回答直後に次の問題に進める',async({page})=>{
+  await page.setViewportSize({width:320,height:568})
+  for(const [mode,title] of [
+    ['reading','おとの なまえ（ド・レ・ミ）を えらぼう'],
+    ['names','この きごうの なまえを えらぼう'],
+    ['meanings','この きごうの いみを えらぼう'],
+    ['keyboard','おんぷと おなじ おとの けんばんを おそう'],
+  ]) {
+    await go(page,'setup/'+mode)
+    if(mode==='meanings'){
+      await page.getByLabel('むずかしさ').selectOption('advanced')
+      await page.getByLabel('せんたくし').selectOption('4')
+    }
+    await begin(page)
+    await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible()
+    const q=await current(page)
+    if(q.keyboard) {
+      await page.locator(`.piano-key[data-midi="${q.correctAnswer}"]`).click()
+    } else {
+      const wrong=q.choices?.find(choice=>choice.value!==q.correctAnswer)
+      await page.getByRole('button',{name:wrong!.label,exact:true}).click()
+      await expect(page.getByText('もういちど おぼえよう',{exact:true})).toBeVisible()
+    }
+    const forward=page.getByRole('button',{name:'つぎの もんだい',exact:true})
+    await expect(forward).toBeInViewport({ratio:1})
+    const placement=await forward.evaluate(button=>{
+      const box=button.getBoundingClientRect()
+      const navigation=document.querySelector('.mobile-nav')!.getBoundingClientRect()
+      const feedback=document.querySelector('.feedback')!.getBoundingClientRect()
+      const answers=document.querySelector('.question-panel > .answers, .question-panel > .piano-scroll')!.getBoundingClientRect()
+      return { beforeNav:box.bottom<=(navigation.height?navigation.top:innerHeight), beforeExplanation:box.bottom<=feedback.top, afterAnswers:box.top>=answers.bottom, scroll:window.scrollY }
+    })
+    expect(placement).toEqual({beforeNav:true,beforeExplanation:true,afterAnswers:true,scroll:0})
+    const pwaNotice=page.getByRole('button',{name:'とじる',exact:true})
+    if(await pwaNotice.isVisible())await pwaNotice.click()
+    await forward.click()
+    await expect(page.locator('.practice-top>span')).toHaveText('2 / 10')
+    expect(await page.evaluate(()=>window.scrollY)).toBe(0)
+  }
+  await go(page,'setup/flash')
+  await begin(page)
+  await page.getByRole('button',{name:/タップして めくる/}).click()
+  const rate=page.getByRole('button',{name:'おぼえた',exact:true})
+  await expect(rate).toBeInViewport({ratio:1})
+  expect(await rate.evaluate(button=>button.getBoundingClientRect().bottom <= document.querySelector('.card-details')!.getBoundingClientRect().top)).toBe(true)
+  await rate.click()
+  await expect(page.locator('.practice-top>span')).toHaveText('2 / 10')
+})
+
+test('記号問題と暗記カードの表示を個別に設定して保存できる',async({page})=>{
+  await go(page,'settings')
+  const symbols=page.getByLabel('きごうの もんだいを だす')
+  const flash=page.getByLabel('あんきカードを だす')
+  await expect(symbols).toBeChecked()
+  await expect(flash).toBeChecked()
+  await symbols.uncheck()
+  await go(page,'learn/symbols')
+  await expect(page.getByRole('link',{name:'あんきカード',exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'きごうの なまえ',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('link',{name:'きごうの いみ',exact:true})).toHaveCount(0)
+  for(const mode of ['test','review']){
+    await go(page,'setup/'+mode)
+    await begin(page)
+    const modes=await page.evaluate(()=>{
+      const key=Object.keys(localStorage).find(key=>key.startsWith('onpu-draft:'))!
+      return (JSON.parse(localStorage.getItem(key)!) as Run).questions.map(q=>q.mode)
+    })
+    expect(modes.every(mode=>['reading','ear','length'].includes(mode))).toBe(true)
+  }
+  await go(page,'settings')
+  await flash.uncheck()
+  await page.reload()
+  await expect(symbols).not.toBeChecked()
+  await expect(flash).not.toBeChecked()
+  await go(page,'learn')
+  await expect(page.locator('a[href="#/learn/symbols"]')).toHaveCount(0)
+  await page.goto('./#/setup/flash')
+  await expect(page.getByRole('link',{name:'せっていを ひらく'})).toBeVisible()
+  await go(page,'settings')
+  await symbols.check()
+  await go(page,'learn/symbols')
+  await expect(page.getByRole('link',{name:'きごうの なまえ',exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'あんきカード',exact:true})).toHaveCount(0)
+})

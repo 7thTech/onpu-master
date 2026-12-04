@@ -81,6 +81,8 @@ export function Settings({profile,profiles,prefs,notice,level,onClear}: PageProp
     <section className="panel settings-panel">
       <h2>がくしゅう</h2>
       <Toggle label="こどもモード" checked={profile.child} onChange={child=>void setProfile({child})}/>
+      <Toggle label={profile.child?'きごうの もんだいを だす':'記号問題を出す'} checked={prefs.symbolQuestions} onChange={symbolQuestions=>update(profile.id,{symbolQuestions})}/>
+      <Toggle label={profile.child?'あんきカードを だす':'暗記カードを表示する'} checked={prefs.flashcards} onChange={flashcards=>update(profile.id,{flashcards})}/>
       <div className="form-grid">
         <Field label="おんめいの ひょうじ"><select value={prefs.language} onChange={e=>update(profile.id,{language:e.target.value as typeof prefs.language})}>
           <option value="both">ドレミ と CDE</option><option value="jp">ドレミ</option><option value="en">CDE</option></select></Field>

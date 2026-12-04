@@ -12,7 +12,7 @@ import { finishRun, newRun, Practice, Results, Setup, type Run } from './practic
 import { createQuestions } from './questions'
 import { RhythmPage } from './rhythm-page'
 import { Settings } from './settings'
-import { defaults, usePreferences } from './state'
+import { defaults, isModeEnabled, usePreferences } from './state'
 import { Empty } from './ui'
 import './style.css'
 
@@ -37,14 +37,14 @@ function useRoute() {
   useEffect(()=>{window.scrollTo({top:0,behavior:'instant'})},[route])
   return route.split('/')
 }
-function PwaStatus() {
+function PwaStatus({inPractice}: {inPractice:boolean}) {
   const {needRefresh:[needRefresh,setNeedRefresh],offlineReady:[offlineReady,setOfflineReady],updateServiceWorker}=useRegisterSW()
   useEffect(()=>{
     if (!offlineReady) return
     const timeout=window.setTimeout(()=>setOfflineReady(false),5000)
     return ()=>window.clearTimeout(timeout)
   },[offlineReady,setOfflineReady])
-  return <>{(needRefresh||offlineReady)&&<div className="pwa-banner" role="status">
+  return <>{!inPractice&&(needRefresh||offlineReady)&&<div className="pwa-banner" role="status">
     <span>{needRefresh?'あたらしい バージョンが あります。':'オフラインでも つかえます。'}</span>
     {needRefresh&&<button type="button" className="button primary" onClick={()=>void updateServiceWorker(true)}>こうしん</button>}
     <button type="button" className="icon-button" aria-label="とじる" onClick={()=>{setNeedRefresh(false);setOfflineReady(false)}}><X size={19}/></button>
@@ -67,7 +67,8 @@ function App() {
   return <Workspace key={profile.id} profile={profile} profiles={profiles} route={route} detail={detail}/>
 }
 function Workspace({profile,profiles,route,detail}: {profile:Profile;profiles:Profile[];route:string;detail?:string}) {
-  const prefs=usePreferences(state=>state.settings[profile.id]??defaults)
+  const savedPrefs=usePreferences(state=>state.settings[profile.id])
+  const prefs=useMemo(()=>({...defaults,...savedPrefs}),[savedPrefs])
   const previous=usePreferences(state=>state.previous[profile.id])
   const remember=usePreferences(state=>state.remember)
   const [data,setData]=useState<{answers:Answer[];sessions:Session[];progress:CardProgress[]}>({answers:[],sessions:[],progress:[]})
@@ -122,25 +123,34 @@ function Workspace({profile,profiles,route,detail}: {profile:Profile;profiles:Pr
     } finally {finishLock.current=false}
   }
   const retry=(wrongOnly:boolean)=>{
-    if(!done)return
-    const options = wrongOnly ? {...done.options,count:done.attempts.filter(item=>item.correct===false).length} : done.options
-    const questions=wrongOnly ? done.attempts.filter(item=>item.correct===false).map(item=>item.question) :
+    if(!done || !isModeEnabled(done.mode,prefs))return
+    const missed=done.attempts.filter(item=>item.correct===false && isModeEnabled(item.question.mode,prefs))
+    const options = {...done.options,symbolQuestions:prefs.symbolQuestions,count:wrongOnly ? missed.length : done.options.count}
+    const questions=wrongOnly ? missed.map(item=>item.question) :
       createQuestions(done.mode,options,profile.child,prefs.language,data.progress)
     if(questions.length)start(newRun(done.mode,options,questions))
+    else if (!wrongOnly) location.hash='#/setup/'+done.mode
   }
   const props={profile,prefs,notice}
   const mode = modeKeys.includes(detail as Mode) ? detail as Mode : undefined
+  const practiceRoute = route==='practice'||route==='resume'
+  const availableRun = run && isModeEnabled(run.mode,prefs) && run.questions.slice(run.index).every(question=>isModeEnabled(question.mode,prefs)) ? run : undefined
+  const inPractice = practiceRoute && Boolean(availableRun)
+  const previousMode = previous && isModeEnabled(previous,prefs) ? previous : undefined
   let panel:ReactNode
-  if (route==='learn') panel=<Learn id={detail} profile={profile}/>
+  if (route==='learn') panel=<Learn id={detail} profile={profile} prefs={prefs}/>
+  else if ((route==='setup' && mode && !isModeEnabled(mode,prefs)) || (practiceRoute && run && !availableRun)) {
+    panel=<Empty><p>{profile.child?'この れんしゅうは せっていで オフに なっています。':'この練習は設定でオフになっています。'}</p><a className="button ghost" href="#/settings">{profile.child?'せっていを ひらく':'設定を開く'}</a></Empty>
+  }
   else if(route==='setup' && mode==='rhythm') panel=<RhythmPage {...props} onSaved={()=>remember(profile.id,'rhythm')}/>
   else if(route==='setup' && mode) panel=<Setup key={mode} {...props} mode={mode} progress={data.progress} onStart={start}/>
-  else if((route==='practice'||route==='resume') && run) panel=<Practice key={run.id+'-'+run.index} {...props} run={run}
+  else if(practiceRoute && availableRun) panel=<Practice key={availableRun.id+'-'+availableRun.index} {...props} run={availableRun}
     progress={data.progress} onChange={storeRun} onFinish={finish}/>
-  else if(route==='result'&&done) panel=<Results run={done} profile={profile} dailyBonus={metrics.bonusSessions.has(done.id)} onRetry={retry}/>
+  else if(route==='result'&&done) panel=<Results run={done} profile={profile} prefs={prefs} dailyBonus={metrics.bonusSessions.has(done.id)} onRetry={retry}/>
   else if(route==='library') panel=<Library {...props} id={detail} stats={metrics}/>
   else if(route==='records') panel=<Records stats={metrics} profile={profile} answers={data.answers}/>
   else if(route==='settings') panel=<Settings {...props} profiles={profiles} level={metrics.level} onClear={clearDraft}/>
-  else panel=<Home profile={profile} stats={metrics} previous={previous} canResume={Boolean(run)}/>
+  else panel=<Home profile={profile} prefs={prefs} stats={metrics} previous={previousMode} canResume={Boolean(availableRun)}/>
   const child=profile.child
   const tabs=[
     {path:'',label:'ホーム',icon:House,active:!route},
@@ -150,14 +160,14 @@ function Workspace({profile,profiles,route,detail}: {profile:Profile;profiles:Pr
     {path:'settings',label:child?'せってい':'設定',icon:Settings2,active:route==='settings'},
   ]
   const installed=matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & {standalone?:boolean}).standalone)
-  return <div className="app" data-theme={prefs.theme==='mint'&&metrics.level>=2||prefs.theme==='rose'&&metrics.level>=3?prefs.theme:'lilac'}>
+  return <div className={'app'+(inPractice?' in-practice':'')} data-theme={prefs.theme==='mint'&&metrics.level>=2||prefs.theme==='rose'&&metrics.level>=3?prefs.theme:'lilac'}>
     <header className="site-header"><div className="header-inner">
       <a className="brand" href="#/"><span><Music2 size={24} strokeWidth={2.5}/></span><strong>おんぷマスター</strong></a>
       <nav className="desktop-nav" aria-label="メインメニュー">{tabs.map(tab=><a aria-current={tab.active?'page':undefined} key={tab.path} href={'#/'+tab.path}>{tab.label}</a>)}</nav>
       <div className="header-actions"><a className="header-stars" href="#/records" aria-label={metrics.stars+' スター'}><Star size={19} fill="currentColor"/><strong>{metrics.stars}</strong></a>
         <a className="avatar" href="#/settings" aria-label={'プロフィール '+profile.name}>{profile.avatar}</a></div>
     </div></header>
-    <main className={'shell '+(!route?'home-shell':'inner-shell')} id="main-content"><Suspense fallback={<Empty>よみこみちゅう…</Empty>}>{panel}</Suspense></main>
+    <main className={'shell '+(!route?'home-shell':inPractice?'inner-shell practice-shell':'inner-shell')} id="main-content"><Suspense fallback={<Empty>よみこみちゅう…</Empty>}>{panel}</Suspense></main>
     <footer className="site-footer"><span>おんぷマスター</span>
       {!installed&&<button className="button ghost" onClick={async()=>{
         if(install){await install.prompt();if((await install.userChoice).outcome==='accepted')setInstall(undefined)}
@@ -169,7 +179,7 @@ function Workspace({profile,profiles,route,detail}: {profile:Profile;profiles:Pr
     <nav className="mobile-nav" aria-label="メインメニュー">{tabs.map(({path,label,icon:Icon,active})=>
       <a key={path} aria-current={active?'page':undefined} href={'#/'+path}><Icon size={22}/><span>{label}</span></a>)}</nav>
     {noticeText&&<div className="toast" role="alert"><span>{noticeText}</span><button type="button" className="icon-button" aria-label="おしらせを とじる" onClick={()=>setNotice('')}><X size={19}/></button></div>}
-    <PwaStatus/>
+    <PwaStatus inPractice={inPractice}/>
   </div>
 }
 
